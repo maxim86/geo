@@ -1,0 +1,25 @@
+[package]
+name = "geo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Spoof the GPS location of iPhones and Android phones connected to a Mac"
+license = "MIT"
+repository = "https://github.com/maxim86/geo"
+readme = "README.md"
+keywords = ["ios", "android", "location", "gps", "cli"]
+categories = ["command-line-utilities"]
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tiny_http = "0.12.0"
+ureq = { version = "3.5.2", features = ["json"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

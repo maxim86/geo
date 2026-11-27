@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>geo</title>
+<!-- MapLibre GL JS 5.24.1 (BSD-3-Clause), embedded in the binary: see vendor/maplibre-gl. -->
+<link rel="stylesheet" href="/vendor/maplibre-gl.css">
+<script src="/vendor/maplibre-gl.js"></script>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #16181d; --muted: #6b7280; --line: #e5e7eb; --soft: #f4f5f7;
+    --accent: #2563eb; --accent-fg: #fff; --ok: #16a34a; --err: #dc2626;
+    --shadow: 0 10px 30px rgba(0,0,0,.12), 0 2px 6px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17191e; --fg: #eceef2; --muted: #9aa1ad; --line: #2a2e36; --soft: #20232a;
+      --accent: #3b82f6; --shadow: 0 10px 30px rgba(0,0,0,.5);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; color: var(--fg); }
+  #map { position: fixed; inset: 0; }
+  .panel {
+    position: fixed; top: 16px; left: 16px; bottom: 16px; width: 340px; z-index: 1000;
+    background: var(--bg); border-radius: 14px; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header { padding: 16px 18px 10px; display: flex; align-items: baseline; gap: 8px; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: -.01em; }
+  header span { color: var(--muted); font-size: 12px; }
+  section { padding: 10px 18px; }
+  section + section { border-top: 1px solid var(--line); }
+  .label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+  input[type=text] {
+    width: 100%; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--soft); color: var(--fg); font: inherit; outline: none;
+  }
+  input[type=text]:focus { border-color: var(--accent); background: var(--bg); }
+  .results { margin-top: 6px; max-height: 200px; overflow: auto; }
+  .result { padding: 7px 9px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+  .result:hover, .result.active { background: var(--soft); }
+  .devices { flex: 1; overflow: auto; }
+  .device { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-radius: 8px; cursor: pointer; }
+  .device:hover { background: var(--soft); }
+  .device input { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
+  .device .name { font-weight: 500; }
+  .device .meta { color: var(--muted); font-size: 12px; }
+  .device .state { margin-left: auto; font-size: 12px; }
+  .state.ok { color: var(--ok); } .state.err { color: var(--err); }
+  .empty { color: var(--muted); font-size: 13px; padding: 6px 4px; }
+  .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 11px; cursor: pointer; padding: 0; text-transform: none; letter-spacing: 0; }
+  .actions { display: flex; gap: 8px; }
+  button.primary, button.secondary {
+    flex: 1; padding: 10px; border-radius: 9px; font: inherit; font-weight: 600; cursor: pointer; border: 1px solid transparent;
+  }
+  button.primary { background: var(--accent); color: var(--accent-fg); }
+  button.secondary { background: var(--soft); color: var(--fg); border-color: var(--line); }
+  button:disabled { opacity: .5; cursor: default; }
+  .status { white-space: pre-line; min-height: 18px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .status.err { color: var(--err); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  @media (max-width: 640px) { .panel { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 60vh; } }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <header><h1>geo</h1><span>location for your phones</span></header>
+
+  <section>
+    <div class="label">Search</div>
+    <input id="search" type="text" placeholder="Address or place…" autocomplete="off" spellcheck="false">
+    <div id="results" class="results"></div>
+  </section>
+
+  <section>
+    <div class="label">Location</div>
+    <input id="coords" type="text" placeholder="lat, lng — or click the map" autocomplete="off" spellcheck="false">
+    <div class="hint">Click or drag the pin on the map to adjust.</div>
+  </section>
+
+  <section class="devices">
+    <div class="label">Devices <button id="refresh" class="link">Refresh</button></div>
+    <div id="devices"><div class="empty">Looking for devices…</div></div>
+  </section>
+
+  <section>
+    <div class="actions">
+      <button id="move" class="primary" disabled>Move here</button>
+      <button id="clear" class="secondary" disabled>Clear</button>
+    </div>
+    <div id="status" class="status"></div>
+  </section>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const api = async (path, body) => {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Geo": "1" }, body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+};
+
+// State.
+let devices = [];
+let busy = false;
+
+// Map and pin.
+const saved = JSON.parse(localStorage.getItem("geo.location") || "null");
+const start = saved || { lat: 37.7955, lng: -122.3937 };
+const map = new maplibregl.Map({
+  container: "map",
+  center: [start.lng, start.lat],
+  zoom: saved ? 15 : 12,
+  attributionControl: { compact: false },
+  style: {
+    version: 8,
+    sources: {
+      osm: {
+        type: "raster",
+        tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+        tileSize: 256,
+        maxzoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      },
+    },
+    layers: [{ id: "osm", type: "raster", source: "osm" }],
+  },
+});
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+const pin = new maplibregl.Marker({ draggable: true }).setLngLat([start.lng, start.lat]).addTo(map);
+let target = start;
+
+function setTarget(lat, lng, { pan = false } = {}) {
+  target = { lat, lng };
+  pin.setLngLat([lng, lat]);
+  $("coords").value = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+  if (pan) map.jumpTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), 15) });
+  updateButtons();
+}
+map.on("click", (e) => setTarget(e.lngLat.lat, e.lngLat.lng));
+pin.on("dragend", () => { const p = pin.getLngLat(); setTarget(p.lat, p.lng); });
+
+$("coords").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const m = $("coords").value.trim().match(/^(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)$/);
+  if (!m) return status("Use the form: 37.795, -122.394", true);
+  const lat = parseFloat(m[1]), lng = parseFloat(m[2]);
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return status("Coordinates out of range", true);
+  setTarget(lat, lng, { pan: true });
+});
+
+// Search.
+let searchTimer, searchSeq = 0;
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  const q = $("search").value.trim();
+  if (!q) { $("results").replaceChildren(); return; }
+  searchTimer = setTimeout(() => search(q), 400); // Nominatim allows ~1 request per second.
+});
+$("search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { clearTimeout(searchTimer); const first = $("results").firstChild; if (first) first.click(); else search($("search").value.trim()); }
+});
+async function search(q) {
+  const seq = ++searchSeq;
+  try {
+    const places = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    if (seq !== searchSeq) return;
+    $("results").replaceChildren(...(places.length ? places.map(placeRow) : [empty("Nothing found")]));
+  } catch (error) { status(error.message, true); }
+}
+function placeRow(place) {
+  const row = document.createElement("div");
+  row.className = "result";
+  row.textContent = place.label;
+  row.onclick = () => {
+    setTarget(place.lat, place.lng, { pan: true });
+    $("search").value = place.label;
+    $("results").replaceChildren();
+  };
+  return row;
+}
+
+// Devices.
+const selected = new Set(JSON.parse(localStorage.getItem("geo.selected") || "null") || []);
+let firstLoad = selected.size === 0;
+
+async function refresh() {
+  $("refresh").disabled = true;
+  try {
+    devices = await api("/api/devices");
+    if (firstLoad) { devices.forEach((d) => selected.add(d.id)); firstLoad = false; }
+    renderDevices();
+  } catch (error) { status(error.message, true); }
+  $("refresh").disabled = false;
+}
+function renderDevices(states = {}) {
+  if (!devices.length) {
+    $("devices").replaceChildren(empty("No devices. Connect a phone and press Refresh."));
+  } else {
+    $("devices").replaceChildren(...devices.map((d) => {
+      const row = document.createElement("label");
+      row.className = "device";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = selected.has(d.id);
+      box.onchange = () => {
+        box.checked ? selected.add(d.id) : selected.delete(d.id);
+        localStorage.setItem("geo.selected", JSON.stringify([...selected]));
+        updateButtons();
+      };
+      const text = document.createElement("div");
+      const name = document.createElement("div"); name.className = "name"; name.textContent = d.name;
+      const meta = document.createElement("div"); meta.className = "meta";
+      meta.textContent = `${d.platform === "ios" ? "iOS" : "Android"} ${d.os_version}`;
+      text.append(name, meta);
+      const state = document.createElement("div");
+      const s = states[d.id];
+      state.className = "state" + (s ? (s.ok ? " ok" : " err") : "");
+      state.textContent = s ? (s.ok ? "✓" : "✗") : "";
+      if (s && s.error) state.title = s.error;
+      row.append(box, text, state);
+      return row;
+    }));
+  }
+  updateButtons();
+}
+const chosen = () => devices.filter((d) => selected.has(d.id)).map((d) => d.id);
+
+// Actions.
+function updateButtons() {
+  const none = busy || chosen().length === 0;
+  $("move").disabled = none || !target;
+  $("clear").disabled = none;
+}
+async function act(path, body, verb) {
+  busy = true; updateButtons();
+  status(`${verb}…`);
+  try {
+    const results = await api(path, body);
+    const states = Object.fromEntries(results.map((r) => [r.id, r]));
+    renderDevices(states);
+    const failed = results.filter((r) => !r.ok);
+    if (failed.length) status(failed.map((r) => `${nameOf(r.id)}: ${r.error}`).join("\n"), true);
+    else status(`${verb === "Moving" ? "Moved" : "Cleared"} ${results.length} device${results.length === 1 ? "" : "s"}`);
+  } catch (error) { status(error.message, true); }
+  busy = false; updateButtons();
+}
+const nameOf = (id) => (devices.find((d) => d.id === id) || { name: id }).name;
+$("move").onclick = () => {
+  localStorage.setItem("geo.location", JSON.stringify(target));
+  act("/api/set", { ...target, ids: chosen() }, "Moving");
+};
+$("clear").onclick = () => act("/api/clear", { ids: chosen() }, "Clearing");
+$("refresh").onclick = refresh;
+
+function status(message, error = false) {
+  $("status").textContent = message;
+  $("status").className = "status" + (error ? " err" : "");
+}
+function empty(message) {
+  const div = document.createElement("div");
+  div.className = "empty";
+  div.textContent = message;
+  return div;
+}
+
+setTarget(start.lat, start.lng);
+refresh();
+</script>
+</body>
+</html>
